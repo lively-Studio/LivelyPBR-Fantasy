@@ -1,0 +1,10 @@
+# Build artifacts and generated textures (Mojang assets, never commit)
+build/
+output/*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
