@@ -558,8 +558,15 @@ def main():
                 continue
             target = os.path.join(full, "assets/minecraft/textures/block", base + suffix + ".png")
             Image.fromarray(data, "RGBA").save(target)
+        # albedo animation metadata (was missing from v1 - froze all animated blocks)
+        if mcmeta_bytes:
+            with open(os.path.join(full, "assets/minecraft/textures/block", stem + ".mcmeta"), "wb") as f:
+                f.write(mcmeta_bytes)
+            copied_mcmeta += 1
         for suffix in ("_n", "_s", "_e"):
-            if mcmeta_bytes and (suffix == "" or (suffix == "_e" and emap is not None) or suffix in ("_n", "_s")):
+            if suffix == "_e" and emap is None:
+                continue
+            if mcmeta_bytes:
                 target = os.path.join(full, "assets/minecraft/textures/block", base + suffix + ".png.mcmeta")
                 with open(target, "wb") as f:
                     f.write(mcmeta_bytes)

@@ -42,7 +42,7 @@ LivelyPBR:Fantasy 是一款为 Minecraft Java 26.3 打造的 PBR 材质包，为
 
 - **Outlined albedo** — a 1px hue-matched border around the tile perimeter of full blocks, derived from each block's own average color. Sprite-shaped decorations (lanterns, torches, small mushrooms, flowers, crops, saplings, vines, coral plants, etc.) are left completely untouched — their albedo is byte-identical to vanilla — so no details are lost. They still receive full labPBR channels.
 - **labPBR 1.3 channels** — `_n` (normal + material AO + POM height), `_s` (smoothness + F0/metal ID + porosity/SSS + emission), `_e` (OptiFine emissive) where applicable.
-- **Animation support** — frame layout (vertical or horizontal strips) is detected per texture; fBm noise, blur and normals are generated independently inside each frame so nothing bleeds across frame boundaries. Original `.png.mcmeta` is copied to every generated channel so frame timing stays in sync.
+- **Animation support** — frame layout (vertical or horizontal strips) is detected per texture; fBm noise, blur and normals are generated independently inside each frame so nothing bleeds across frame boundaries. Original `.png.mcmeta` is copied to the albedo AND to every generated channel, so base textures and PBR maps animate in sync (all 105 vanilla animation definitions are preserved).
 - **Biome tint baked in** — grass, leaves and water colors are applied at generation time.
 
 ## Building from source / 从源码构建
