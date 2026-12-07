@@ -172,35 +172,6 @@ def add_outline(arr, frames):
     return out
 
 
-def add_silhouette_outline(arr, frames):
-    """沿不透明图形的 alpha 轮廓描边，用于 sprite 形态的非完整方块。
-
-    与 add_outline 的区别：后者描贴图四周的方框；这里只描图形本身的外沿，
-    透明背景保持透明，所以灯笼、火把、蘑菇这类立体 sprite 不会被方框框住。
-    """
-    out = arr.copy()
-    for y0, fh in frames:
-        tile = out[y0:y0 + fh]  # view, edits write back
-        alpha = tile[..., 3]
-        solid = alpha > 96
-        if not solid.any():
-            continue
-        avg = tile[..., :3][solid].mean(axis=0)
-        hue, sat, val = rgb_to_hsv(avg)
-        border = hsv_to_rgb(hue, min(1.0, sat * 1.12 + 0.06), max(0.13, val * 0.52))
-
-        # 外轮廓 = 实体像素中存在非实体四邻域的像素（按帧循环边界）
-        su = solid.astype(np.uint8)
-        eroded = np.ones_like(su, dtype=bool)
-        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            eroded &= np.roll(np.roll(su, dy, axis=0), dx, axis=1).astype(bool)
-        edge = solid & ~eroded
-
-        tile[edge, :3] = border
-        tile[edge, 3] = np.maximum(tile[edge, 3], 210)
-    return out
-
-
 # --------------------------------------------------------------------------- PBR
 
 METAL_ID = {
@@ -215,9 +186,11 @@ EMISSIVE_RE = re.compile(
     r"(top|side)|lightning_rod|amethyst_cluster|sculk_sensor|nether_sprouts)", re.I)
 
 # Outline modes:
-#   "frame"      - full cube texture filling the tile -> outline the tile perimeter
-#   "silhouette" - sprite-shaped texture on transparency -> outline the drawn shape
-#   "none"       - pure overlay layers (destroy cracks) -> no outline at all
+#   "frame" - full cube texture filling the tile -> outline the tile perimeter
+#   "none"  - sprite-shaped decorations and pure overlays -> no outline at all.
+#             A silhouette outline was tried but replaced 53-100% of the few solid
+#             pixels in these 16x16 sprites (highlights and flame tips were lost),
+#             so it was dropped. Full PBR channels are still generated.
 # Full blocks with sprite-like names (mushroom_block, bamboo_block, *_coral_block,
 # crimson_stem, sea_lantern, jack_o_lantern ...) are deliberately NOT listed as sprites.
 SPRITE_EXACT = {
@@ -225,7 +198,7 @@ SPRITE_EXACT = {
     "torch", "soul_torch", "redstone_torch", "redstone_torch_off", "copper_torch",
     "end_rod", "lightning_rod", "lightning_rod_on", "exposed_lightning_rod",
     "weathered_lightning_rod", "oxidized_lightning_rod",
-    # hanging lanterns (have collision, but sprite-shaped texture -> silhouette outline)
+    # hanging lanterns (have collision, but sprite-shaped texture)
     "lantern", "soul_lantern", "copper_lantern", "exposed_copper_lantern",
     "weathered_copper_lantern", "oxidized_copper_lantern",
     # small mushrooms (mushroom blocks & stem are full solids -> frame)
@@ -266,11 +239,11 @@ NO_OUTLINE_RE = re.compile(r"^destroy(_oit)?_stage_\d+$")
 
 
 def outline_mode(name):
-    """Return 'frame', 'silhouette' or 'none' for a block texture."""
+    """Return 'frame' for full blocks, 'none' for sprites and overlays."""
     if NO_OUTLINE_RE.match(name):
         return "none"
     if name in SPRITE_EXACT or any(r.match(name) for r in SPRITE_RE):
-        return "silhouette"
+        return "none"
     return "frame"
 
 
@@ -527,11 +500,8 @@ def main():
         frames = [(y, fh) for y in range(0, h, fh)]
 
         arr = apply_biome_tint(arr, base)
-        mode = outline_mode(base)
-        if mode == "frame":
+        if outline_mode(base) == "frame":
             arr = add_outline(arr, frames)
-        elif mode == "silhouette":
-            arr = add_silhouette_outline(arr, frames)
 
         sd = seed_of(base)
         nmap = build_normal(arr, sd)
