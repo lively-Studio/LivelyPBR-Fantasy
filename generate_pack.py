@@ -185,6 +185,60 @@ EMISSIVE_RE = re.compile(
     r"soul_fire|lantern|torch|jack_o_lantern|nether_portal|respawn_anchor.*"
     r"(top|side)|lightning_rod|amethyst_cluster|sculk_sensor|nether_sprouts)", re.I)
 
+# --- Non-solid / no-collision decorations: keep PBR channels but skip the outline.
+# Full blocks with similar names (mushroom_block, bamboo_block, *_coral_block,
+# crimson_stem, sea_lantern, jack_o_lantern ...) are deliberately NOT listed here.
+NO_OUTLINE_EXACT = {
+    # torches & rods
+    "torch", "soul_torch", "redstone_torch", "redstone_torch_off", "copper_torch",
+    "end_rod", "lightning_rod", "lightning_rod_on", "exposed_lightning_rod",
+    "weathered_lightning_rod", "oxidized_lightning_rod",
+    # hanging lanterns (non-solid)
+    "lantern", "soul_lantern", "copper_lantern", "exposed_copper_lantern",
+    "weathered_copper_lantern", "oxidized_copper_lantern",
+    # small mushrooms (mushroom blocks & stem are full solids -> outlined)
+    "brown_mushroom", "red_mushroom", "nether_sprouts", "shelf_mushroom_particle",
+    # flowers & decorative plants
+    "allium", "azure_bluet", "blue_orchid", "orange_tulip", "pink_tulip",
+    "red_tulip", "white_tulip", "poppy", "dandelion", "golden_dandelion",
+    "cornflower", "lily_of_the_valley", "wither_rose", "torchflower",
+    "sunflower", "lilac", "rose_bush", "peony", "wildflowers", "wildflowers_stem",
+    "pink_petals", "pink_petals_stem", "firefly_bush", "firefly_bush_emissive",
+    # grasses / ferns / bushes / vines / aquatic plants
+    "short_grass", "tall_grass_top", "tall_grass_bottom", "fern",
+    "large_fern_top", "large_fern_bottom", "dead_bush", "bush", "vine",
+    "lily_pad", "kelp", "kelp_plant", "sugar_cane",
+    "cave_vines", "cave_vines_lit", "cave_vines_plant", "cave_vines_plant_lit",
+    "twisting_vines", "twisting_vines_plant", "weeping_vines", "weeping_vines_plant",
+    "chorus_plant", "chorus_flower", "chorus_flower_dead", "cactus_flower",
+    "big_dripleaf", "big_dripleaf_stem", "big_dripleaf_top",
+    "small_dripleaf", "small_dripleaf_stem_bottom", "small_dripleaf_stem_top",
+    "small_dripleaf_top",
+    # crop stems
+    "melon_stem", "attached_melon_stem", "pumpkin_stem", "attached_pumpkin_stem",
+    # flame overlays
+    "fire_0", "fire_1", "soul_fire_0", "soul_fire_1",
+    "campfire_fire", "soul_campfire_fire",
+    # bamboo plant parts (bamboo_block etc. are full solids -> outlined)
+    "bamboo_stage0", "bamboo_stalk", "bamboo_singleleaf",
+    "bamboo_small_leaves", "bamboo_large_leaves",
+}
+NO_OUTLINE_RE = [
+    re.compile(r".*_sapling$"),
+    re.compile(r"^(carrots|potatoes|beetroots|nether_wart|cocoa|sweet_berry_bush|"
+               r"bamboo|torchflower_crop|shelf_mushroom)_stage\d+$"),
+    re.compile(r"^pitcher_crop"),
+    re.compile(r"^(dead_)?(brain|bubble|horn|tube|fire)_coral(_fan)?$"),
+    re.compile(r"^destroy(_oit)?_stage_\d+$"),
+]
+
+
+def should_outline(name):
+    """False for non-solid decorations; PBR channels are still generated."""
+    if name in NO_OUTLINE_EXACT:
+        return False
+    return not any(r.match(name) for r in NO_OUTLINE_RE)
+
 
 def classify(name, arr):
     """Return specular parameters. Never mutate a shared default object."""
@@ -439,7 +493,8 @@ def main():
         frames = [(y, fh) for y in range(0, h, fh)]
 
         arr = apply_biome_tint(arr, base)
-        arr = add_outline(arr, frames)
+        if should_outline(base):
+            arr = add_outline(arr, frames)
 
         sd = seed_of(base)
         nmap = build_normal(arr, sd)
