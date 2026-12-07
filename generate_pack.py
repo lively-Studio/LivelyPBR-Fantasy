@@ -147,9 +147,13 @@ def apply_biome_tint(arr, base_name):
 
 # --------------------------------------------------------------------------- border
 
-def add_outline(arr, frames):
-    """Per-frame 1px hue-preserving darker border for block identification."""
-    h, w = arr.shape[:2]
+def add_outline(arr, rects):
+    """Per-frame 1px hue-preserving darker border for full blocks.
+
+    rects: list of (y0, x0, fh, fw). Frame layout comes from frame_rects(), so
+    horizontal animations (e.g. 48x16) get one border per frame, not one around
+    the whole strip. Transparent frame pixels are left transparent (no fake border).
+    """
     opaque = arr[..., 3] > 96
     if not opaque.any():
         return arr
@@ -157,18 +161,19 @@ def add_outline(arr, frames):
     hue, sat, val = rgb_to_hsv(avg)
     border = hsv_to_rgb(hue, min(1.0, sat * 1.12 + 0.06), max(0.13, val * 0.52))
     out = arr.copy()
-    for y0, fh in frames:
-        # top / bottom rows
-        for yy in (y0, y0 + fh - 1):
-            for xx in range(w):
-                if out[yy, xx, 3] > 0 or True:
-                    out[yy, xx, :3] = border
-                    out[yy, xx, 3] = max(int(out[yy, xx, 3]), 210)
-        # left / right columns (excluding corners already done)
-        for yy in range(y0 + 1, y0 + fh - 1):
-            for xx in (0, w - 1):
-                out[yy, xx, :3] = border
-                out[yy, xx, 3] = max(int(out[yy, xx, 3]), 210)
+    for y0, x0, fh, fw in rects:
+        tile = out[y0:y0 + fh, x0:x0 + fw]
+        # only draw on pixels that already exist; never fake an opaque border
+        for yy in (0, fh - 1):
+            for xx in range(fw):
+                if tile[yy, xx, 3] > 0:
+                    tile[yy, xx, :3] = border
+                    tile[yy, xx, 3] = max(int(tile[yy, xx, 3]), 210)
+        for yy in range(1, fh - 1):
+            for xx in (0, fw - 1):
+                if tile[yy, xx, 3] > 0:
+                    tile[yy, xx, :3] = border
+                    tile[yy, xx, 3] = max(int(tile[yy, xx, 3]), 210)
     return out
 
 
@@ -238,12 +243,25 @@ SPRITE_RE = [
 NO_OUTLINE_RE = re.compile(r"^destroy(_oit)?_stage_\d+$")
 
 
-def outline_mode(name):
-    """Return 'frame' for full blocks, 'none' for sprites and overlays."""
+def outline_mode(name, arr=None, rects=None):
+    """Return 'frame' for full blocks, 'none' for sprites and overlays.
+
+    Besides the known sprite names, detect sprite-shaped textures automatically:
+    if >25% of a frame's border pixels are transparent, a tile-perimeter outline
+    would draw a box floating in empty space (e.g. stonecutter saw, flower pots).
+    """
     if NO_OUTLINE_RE.match(name):
         return "none"
     if name in SPRITE_EXACT or any(r.match(name) for r in SPRITE_RE):
         return "none"
+    if arr is not None and rects is not None:
+        ratios = []
+        for y0, x0, fh, fw in rects:
+            tile = arr[y0:y0 + fh, x0:x0 + fw]
+            border = np.concatenate([tile[0], tile[-1], tile[:, 0], tile[:, -1]])
+            ratios.append(float((border[..., 3] < 128).mean()))
+        if ratios and float(np.mean(ratios)) > 0.25:
+            return "none"
     return "frame"
 
 
@@ -309,72 +327,103 @@ def classify(name, arr):
     return p
 
 
-def build_normal(arr, seed):
-    """RGBA normal map: R=nx, G=ny(DirectX green-down), B=material AO, A=POM height."""
+def frame_rects(arr, meta):
+    """Return (y0, x0, fh, fw) per animation frame.
+
+    Minecraft animation layout:
+      - vertical strip (default): frames stacked along height, each tile = full width
+      - horizontal strip (wide texture, no height field): frames along width, tile = full height
+    Layout is inferred from image shape; fBm / blur / normals must be computed PER FRAME
+    so noise and gradients never bleed across the frame boundary.
+    """
     h, w = arr.shape[:2]
-    lum = (arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114) / 255.0
-    lum = lum.astype(np.float32)
-    blur = box_blur(lum, 2)
-    noise = fbm(h, w, seed)
-    height = np.clip(0.5 + 2.2 * (lum - blur) + 0.12 * (noise - 0.5), 0.0, 1.0)
+    anim = (meta or {}).get("animation", {})
+    explicit_h = int(anim.get("height", 0) or 0)
+    if explicit_h > 0 and h % explicit_h == 0:
+        fh, fw = explicit_h, w
+        return [(y, 0, fh, fw) for y in range(0, h, fh)]
+    if w > h and w % h == 0:  # horizontal strip: e.g. 48x16 lantern -> 3 frames
+        fh, fw = h, h
+        return [(0, x, fh, fw) for x in range(0, w, fw)]
+    if h > w and h % w == 0:  # vertical strip: e.g. 16x512 water -> 32 frames
+        fh, fw = w, w
+        return [(y, 0, fh, fw) for y in range(0, h, fh)]
+    return [(0, 0, h, w)]  # not an animation / irregular size: treat as one tile
 
-    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5
-    dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * 0.5
-    nx = -dx * 3.2
-    ny = -dy * 3.2  # DirectX: green points DOWN, ny = -(dh/drow)
-    inv = 1.0 / np.sqrt(nx * nx + ny * ny + 1.0)
-    nx *= inv
-    ny *= inv
 
-    blur_h = box_blur(height, 2)
-    ao = 1.0 - 0.72 * smoothstep(0.0, 0.11, blur_h - height)
-    ao_byte = np.clip(ao * 255.0, 1, 255)
+def build_normal(arr, seed, rects=None):
+    """RGBA normal map: R=nx, G=ny(DirectX green-down), B=material AO, A=POM height.
 
-    pom = np.clip(160.0 + height * 95.0, 1, 255)  # shallow: ~9% depth max
-
+    Computed per animation frame; noise, blur and gradients wrap inside each frame only.
+    """
+    h, w = arr.shape[:2]
+    rects = rects or [(0, 0, h, w)]
     out = np.empty((h, w, 4), dtype=np.uint8)
-    out[..., 0] = np.clip((nx * 0.5 + 0.5) * 255.0, 0, 255)
-    out[..., 1] = np.clip((ny * 0.5 + 0.5) * 255.0, 0, 255)
-    out[..., 2] = ao_byte
-    out[..., 3] = pom
+    for i, (y0, x0, fh, fw) in enumerate(rects):
+        tile = arr[y0:y0 + fh, x0:x0 + fw].astype(np.float32)
+        lum = (tile[..., 0] * 0.299 + tile[..., 1] * 0.587 + tile[..., 2] * 0.114) / 255.0
+        blur = box_blur(lum, 2)
+        noise = fbm(fh, fw, seed + i * 7919)
+        height = np.clip(0.5 + 2.2 * (lum - blur) + 0.12 * (noise - 0.5), 0.0, 1.0)
+
+        dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5
+        dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * 0.5
+        nx = -dx * 3.2
+        ny = -dy * 3.2  # DirectX: green points DOWN, ny = -(dh/drow)
+        inv = 1.0 / np.sqrt(nx * nx + ny * ny + 1.0)
+        nx *= inv
+        ny *= inv
+
+        blur_h = box_blur(height, 2)
+        ao = 1.0 - 0.72 * smoothstep(0.0, 0.11, blur_h - height)
+
+        tile_out = np.empty((fh, fw, 4), dtype=np.uint8)
+        tile_out[..., 0] = np.clip((nx * 0.5 + 0.5) * 255.0, 0, 255)
+        tile_out[..., 1] = np.clip((ny * 0.5 + 0.5) * 255.0, 0, 255)
+        tile_out[..., 2] = np.clip(ao * 255.0, 1, 255)
+        tile_out[..., 3] = np.clip(160.0 + height * 95.0, 1, 255)  # shallow POM
+        out[y0:y0 + fh, x0:x0 + fw] = tile_out
     return out
 
 
-def build_specular(arr, name, seed):
-    """RGBA specular map: R=smoothness, G=F0/metal ID, B=porosity|SSS, A=emission."""
+def build_specular(arr, name, seed, rects=None):
+    """RGBA specular map: R=smoothness, G=F0/metal ID, B=porosity|SSS, A=emission.
+
+    Material class comes from the whole texture; per-pixel fields are generated per frame.
+    """
     h, w = arr.shape[:2]
+    rects = rects or [(0, 0, h, w)]
     p = classify(name, arr)
-    rough = np.full((h, w), p["rough"], dtype=np.float32)
-    g = np.full((h, w), max(1, p["f0"]), dtype=np.float32)
-
-    if p.get("metal_mask") is not None:
-        mask, mid = p["metal_mask"]
-        g[mask] = mid
-
-    noise = fbm(h, w, seed ^ 0x9E3779B9)
-    rough = np.clip(rough + 0.06 * (noise - 0.5), 0.02, 1.0)
-    smooth = np.clip(1.0 - np.sqrt(rough), 0.0, 1.0)
-
-    if p["sss"]:
-        b = np.clip(65.0 + 170.0 * noise, 65, 255)
-    else:
-        b = np.clip(p["por"] * 64.0 * (0.7 + 0.6 * noise), 0, 64)
-
-    # hard alpha mask for translucent textures - never scale params linearly
-    alpha = arr[..., 3].astype(np.float32) / 255.0
-    hard = np.clip((alpha - 0.10) / 0.15, 0.0, 1.0)
-    smooth = smooth * (0.25 + 0.75 * hard)
-
-    emission = np.zeros((h, w), dtype=np.float32)
-    if p["emissive"]:
-        lum = np.clip((arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114) / 255.0, 0, 1)
-        emission = np.clip(120.0 + 130.0 * lum, 1, 254) * hard
-
     out = np.empty((h, w, 4), dtype=np.uint8)
-    out[..., 0] = np.clip(smooth * 255.0, 0, 255)
-    out[..., 1] = np.clip(g, 1, 255)
-    out[..., 2] = np.clip(b, 0, 255)
-    out[..., 3] = np.clip(emission, 0, 254)  # 255 is ignored by shaders
+    for i, (y0, x0, fh, fw) in enumerate(rects):
+        tile = arr[y0:y0 + fh, x0:x0 + fw]
+        g = np.full((fh, fw), max(1, p["f0"]), dtype=np.float32)
+        if p.get("metal_mask") is not None:
+            mask, mid = p["metal_mask"]
+            # mask may cover the full strip; sample the same region
+            sub = mask[y0:y0 + fh, x0:x0 + fw] if mask.shape[:2] == (h, w) else None
+            if sub is not None:
+                g[sub] = mid
+        noise = fbm(fh, fw, (seed ^ 0x9E3779B9) + i * 7919)
+        rough = np.clip(p["rough"] + 0.06 * (noise - 0.5), 0.02, 1.0)
+        smooth = np.clip(1.0 - np.sqrt(rough), 0.0, 1.0)
+        if p["sss"]:
+            b = np.clip(65.0 + 170.0 * noise, 65, 255)
+        else:
+            b = np.clip(p["por"] * 64.0 * (0.7 + 0.6 * noise), 0, 64)
+        alpha = tile[..., 3].astype(np.float32) / 255.0
+        hard = np.clip((alpha - 0.10) / 0.15, 0.0, 1.0)
+        smooth = smooth * (0.25 + 0.75 * hard)
+        emission = np.zeros((fh, fw), dtype=np.float32)
+        if p["emissive"]:
+            lum = np.clip((tile[..., 0] * 0.299 + tile[..., 1] * 0.587 + tile[..., 2] * 0.114) / 255.0, 0, 1)
+            emission = np.clip(120.0 + 130.0 * lum, 1, 254) * hard
+        tile_out = np.empty((fh, fw, 4), dtype=np.uint8)
+        tile_out[..., 0] = np.clip(smooth * 255.0, 0, 255)
+        tile_out[..., 1] = np.clip(g, 1, 255)
+        tile_out[..., 2] = np.clip(b, 0, 255)
+        tile_out[..., 3] = np.clip(emission, 0, 254)  # 255 is ignored by shaders
+        out[y0:y0 + fh, x0:x0 + fw] = tile_out
     return out
 
 
@@ -490,22 +539,16 @@ def main():
         arr = np.array(im, dtype=np.uint8)
         h, w = arr.shape[:2]
 
-        if mcmeta_bytes:
-            meta = json.loads(mcmeta_bytes)
-            fh = int(meta.get("animation", {}).get("height", w))
-            if fh <= 0 or h % fh != 0:
-                fh = h
-        else:
-            fh = h
-        frames = [(y, fh) for y in range(0, h, fh)]
+        meta = json.loads(mcmeta_bytes) if mcmeta_bytes else {}
+        rects = frame_rects(arr, meta)
 
         arr = apply_biome_tint(arr, base)
-        if outline_mode(base) == "frame":
-            arr = add_outline(arr, frames)
+        if outline_mode(base, arr, rects) == "frame":
+            arr = add_outline(arr, rects)
 
         sd = seed_of(base)
-        nmap = build_normal(arr, sd)
-        smap = build_specular(arr, base, sd)
+        nmap = build_normal(arr, sd, rects)
+        smap = build_specular(arr, base, sd, rects)
         emap = build_emissive(arr, base)
 
         # write Full albedo
